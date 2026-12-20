@@ -6,7 +6,7 @@
 ## Context
 
 We want recurring jobs on a cron schedule, run by our own system rather than an external scheduler.
-**For now there is one: retrying failed (`DEAD`) jobs** (ADR-004). User-defined schedules may come
+**For now there is one: retrying failed (`DEAD_LETTER`) jobs** (ADR-004). User-defined schedules may come
 later.
 
 Requirements:
@@ -47,7 +47,7 @@ Recurring task `redrive-dead-jobs`, cron every 15 min, zone `UTC`:
 
 ```
 on execution(scheduledTime):
-    if a job of type system.redrive-dead-jobs is PENDING or RUNNING: return   // no overlap
+    if a job of type system.redrive-dead-jobs is PENDING, RETRYING or RUNNING: return   // no overlap
     SubmitJob(queue = system, type = system.redrive-dead-jobs,
               idempotency_key = "schedule:redrive-dead-jobs:" + scheduledTime)
 ```
@@ -84,7 +84,7 @@ UPDATE jobs
        redrive_count = redrive_count + 1, last_redriven_at = now(),
        dead_reason = NULL, dead_at = NULL
  WHERE id IN (SELECT id FROM jobs
-               WHERE state = 'DEAD'
+               WHERE state = 'DEAD_LETTER'
                  AND dead_reason IN ('MAX_ATTEMPTS', 'RELEASE_CAP')
                  AND redrive_count < :maxRedrives
                  AND queue <> 'system'
@@ -93,13 +93,14 @@ UPDATE jobs
                FOR UPDATE SKIP LOCKED
                LIMIT :batch)
 RETURNING id;
--- plus INSERT outbox(job.redriven) per id, in the same transaction
+-- plus, in the same transaction: set redriven_at on each job's latest dead_letter_entries row,
+-- and INSERT outbox(job.redriven) per id
 ```
 
 Guardrails:
 - **Never redrives `NON_RETRYABLE`.** The handler declared those failures permanent.
 - **`max_redrives`** (default 3, per queue) stops a poison job from cycling forever. When the cap is
-  reached, the job stays `DEAD` with its reason, and the listing shows "redrives exhausted".
+  reached, the job stays `DEAD_LETTER` with its reason, and the listing shows "redrives exhausted".
 - **Growing delay** (`min_dead_age` default 1 h, doubled per redrive) gives a downstream outage
   time to recover.
 - **Batch limit per run** keeps one run from flooding the queues. Redriven jobs then go through
@@ -107,7 +108,7 @@ Guardrails:
 - **Per-queue opt-out** (`auto_redrive = false`).
 - Jobs on the `system` queue are excluded, so the redrive job never redrives itself.
 - Attempt history is kept. Only the `attempts` counter is reset, and earlier attempts stay in `job_attempts`.
-- Running it twice is safe: the `state = 'DEAD'` predicate and `SKIP LOCKED` mean each job is
+- Running it twice is safe: the `state = 'DEAD_LETTER'` predicate and `SKIP LOCKED` mean each job is
   redriven at most once per run.
 
 ## Sequence
@@ -128,7 +129,7 @@ sequenceDiagram
     N1->>PG: mark execution done, next execution 12:30:00
     W->>PG: acquire redrive job (ADR-001)
     loop batches of 500
-        W->>PG: UPDATE DEAD → PENDING (guardrails), INSERT outbox  [one tx]
+        W->>PG: UPDATE DEAD_LETTER → PENDING (guardrails), INSERT outbox  [one tx]
     end
     W->>PG: complete [token matches]
     Note over N1,PG: If N1 dies after the submit but before marking done, db-scheduler's<br/>dead-execution detection re-runs the task on another node. The same<br/>idempotency key means no second job is created.

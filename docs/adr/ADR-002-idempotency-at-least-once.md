@@ -22,8 +22,8 @@ Idempotency is enforced at three layers.
 
 - `UNIQUE (queue, idempotency_key)`, with the key supplied by the client (`Idempotency-Key` header).
 - `INSERT ... ON CONFLICT DO NOTHING RETURNING id`. On conflict, read the existing row:
-  - same `payload_hash` → return the existing id (200),
-  - different hash → 409. The key was reused with different content.
+  - payload equal under `jsonb` equality (key order and whitespace ignored) → return the existing id (200),
+  - different payload → 409. The key was reused with different content.
 - Keys are kept for at least the client's retry window (default 7 days), and longer than the archive
   move for terminal jobs, so that a late retry cannot create a second job.
 
@@ -36,7 +36,7 @@ completion:
 BEGIN
   <handler's local writes>
   INSERT INTO job_effects (job_id, effect_key) VALUES (...) ON CONFLICT DO NOTHING
-  UPDATE jobs SET state = 'SUCCEEDED' WHERE id = :id AND lease_token = :token AND state = 'RUNNING'
+  UPDATE jobs SET state = 'COMPLETED' WHERE id = :id AND lease_token = :token AND state = 'RUNNING'
   -- 0 rows → ROLLBACK everything (we were fenced out)
   INSERT INTO outbox (...)
 COMMIT
@@ -68,7 +68,7 @@ and consumers deduplicate on `event_id`.
 2. Handlers must not keep the result of a run whose completion returned "lease lost".
 3. Handlers must react to cancellation (interrupt or `HandlerContext.isCancelled()`)
    within the self-fence margin.
-4. Errors are classified: `RetryableException` → backoff; `NonRetryableException` → `DEAD` immediately.
+4. Errors are classified: `RetryableException` → backoff; `NonRetryableException` → `DEAD_LETTER` immediately.
    Unknown exceptions count as retryable.
 
 ## Failure analysis

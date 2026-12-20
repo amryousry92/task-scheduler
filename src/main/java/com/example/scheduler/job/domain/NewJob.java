@@ -1,0 +1,43 @@
+package com.example.scheduler.job.domain;
+
+import java.time.Instant;
+import java.util.Objects;
+
+/**
+ * A job to submit.
+ *
+ * @param payloadJson   JSON document. Compared semantically (jsonb equality) for idempotency checks.
+ * @param maxAttempts   null means the configured default
+ * @param runAt         null means now (database clock)
+ */
+public record NewJob(
+        String queue,
+        String jobType,
+        int priority,
+        String payloadJson,
+        String idempotencyKey,
+        Integer maxAttempts,
+        Instant runAt) {
+
+    public NewJob {
+        requireText(queue, "queue", 100);
+        requireText(jobType, "jobType", 200);
+        requireText(idempotencyKey, "idempotencyKey", 200);
+        Objects.requireNonNull(payloadJson, "payloadJson");
+        if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("priority out of range");
+        }
+        if (maxAttempts != null && maxAttempts < 1) {
+            throw new IllegalArgumentException("maxAttempts must be >= 1");
+        }
+    }
+
+    private static void requireText(String value, String name, int maxLength) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        if (value.length() > maxLength) {
+            throw new IllegalArgumentException(name + " longer than " + maxLength);
+        }
+    }
+}

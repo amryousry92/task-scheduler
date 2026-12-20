@@ -20,8 +20,8 @@ PostgreSQL owns leases. Redis Streams is not used for leasing.
       SET state = 'RUNNING', lease_owner = :worker, lease_token = lease_token + 1,
           attempts = attempts + 1, lease_expires_at = now() + :ttl
     WHERE id IN (SELECT id FROM jobs
-                  WHERE queue = :q AND state = 'PENDING' AND run_at <= now()
-                  ORDER BY priority, run_at
+                  WHERE queue = :q AND state IN ('PENDING', 'RETRYING') AND run_at <= now()
+                  ORDER BY priority DESC, run_at
                   FOR UPDATE SKIP LOCKED
                   LIMIT :freePermits)
    RETURNING *;
@@ -35,7 +35,7 @@ PostgreSQL owns leases. Redis Streams is not used for leasing.
    renewal has succeeded within `ttl − margin`, measured with its local monotonic clock,
    it cancels the handler before the DB considers the lease expired.
 4. **Recovery**: a reaper (any instance, made safe for concurrency with `SKIP LOCKED`) moves expired
-   `RUNNING` rows back to `PENDING` with backoff, or to `DEAD` when `attempts >= max_attempts`.
+   `RUNNING` rows to `RETRYING` with backoff, or to `DEAD_LETTER` when `attempts >= max_attempts`.
 5. **Redis role**: after commit, `PUBLISH wake:{queue}` cuts polling latency. Hints may be
    lost or duplicated, so workers always fall back to adaptive polling.
 
@@ -49,7 +49,7 @@ Defaults: `ttl = 30s`, heartbeat every `ttl/3`, self-fence margin `ttl/3`. All a
 | Zombie (GC pause > ttl) writes after re-acquisition | Token mismatch → 0 rows |
 | Zombie writes after requeue, before re-acquisition | `state = 'RUNNING'` predicate fails |
 | Heartbeat vs reaper on the same row | Row lock serializes them; the loser's predicate no longer matches |
-| Poison job kills the worker before it can record failure | `attempts` was already incremented at acquire, so the reaper sends it to `DEAD` |
+| Poison job kills the worker before it can record failure | `attempts` was already incremented at acquire, so the reaper sends it to `DEAD_LETTER` |
 | Worker clock skew | Irrelevant; expiry compares DB time with DB time |
 
 ## Consequences
@@ -63,7 +63,7 @@ Negative / trade-offs
 - **Throughput ceiling**: every state change is a row UPDATE on the primary. Rough budget:
   low thousands of transitions/sec per primary. Beyond that, partition queues across databases.
 - **MVCC bloat**: frequent UPDATEs create dead tuples. Mitigations: `fillfactor` below 100 for HOT
-  updates, aggressive per-table autovacuum, the partial index on `PENDING`, and moving terminal rows
+  updates, aggressive per-table autovacuum, the partial index on claimable rows, and moving terminal rows
   to time-partitioned archive tables.
 - **Polling load**: idle workers still query. Mitigated by Redis wake hints and exponential idle backoff.
 - **No strict ordering**: skipped rows let later jobs overtake earlier ones. FIFO-per-key would need an

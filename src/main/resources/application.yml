@@ -6,5 +6,27 @@ spring:
       enabled: true
   lifecycle:
     timeout-per-shutdown-phase: 45s   # see ADR-003; must stay below terminationGracePeriodSeconds
+  datasource:
+    hikari:
+      # Fixed-size pool: no ramp-up surprises under load. Size = pollers + heartbeat + reaper + headroom
+      # (ADR-003); job execution never holds a connection.
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 2000        # fail fast; must stay below the poll interval
+      validation-timeout: 1000
+      max-lifetime: 1800000
+      leak-detection-threshold: 10000
+      data-source-properties:
+        ApplicationName: task-scheduler
+        # Server-side safety nets. Per-call deadlines from OpContext are tighter than these.
+        options: "-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000"
 server:
   shutdown: graceful
+
+scheduler:
+  retry:
+    max-attempts: 5
+    base-delay: 1s
+    max-delay: 10m
+  storage:
+    default-query-timeout: 5s
