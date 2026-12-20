@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: task-scheduler
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 45s   # see ADR-003; must stay below terminationGracePeriodSeconds
+server:
+  shutdown: graceful
