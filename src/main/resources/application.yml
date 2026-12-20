@@ -5,8 +5,13 @@ spring:
     virtual:
       enabled: true
   lifecycle:
-    timeout-per-shutdown-phase: 45s   # see ADR-003; must stay below terminationGracePeriodSeconds
+    # Must stay below the platform's kill deadline (Kubernetes terminationGracePeriodSeconds).
+    # The worker pool refuses to start if drain-timeout + cancel-grace + call-timeout don't fit (ADR-003).
+    timeout-per-shutdown-phase: 45s
   datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/scheduler}
+    username: ${DB_USER:scheduler}
+    password: ${DB_PASSWORD:scheduler}
     hikari:
       # Fixed-size pool: no ramp-up surprises under load. Size = pollers + heartbeat + reaper + headroom
       # (ADR-003); job execution never holds a connection.
@@ -20,8 +25,34 @@ spring:
         ApplicationName: task-scheduler
         # Server-side safety nets. Per-call deadlines from OpContext are tighter than these.
         options: "-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000"
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 1s            # keeps /readyz fast when Redis is down
+      connect-timeout: 1s
+
 server:
   shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          # Process state only: a DB or Redis outage must not get pods restarted.
+          include: livenessState
+          additional-path: "server:/healthz"
+        readiness:
+          include: readinessState, db, redis
+          show-components: always
+          additional-path: "server:/readyz"
 
 scheduler:
   retry:
@@ -30,3 +61,25 @@ scheduler:
     max-delay: 10m
   storage:
     default-query-timeout: 5s
+  worker:
+    enabled: true
+    id: ""                     # blank: hostname-pid-random
+    queues:
+      - name: default
+        concurrency: 10
+        job-timeout: 5m
+    lease-ttl: 30s
+    heartbeat-interval: 5s
+    self-fence-margin: 5s      # cancel a job whose lease went 25s without renewal
+    poll-interval-min: 100ms
+    poll-interval-max: 5s
+    drain-timeout: 30s
+    cancel-grace: 5s
+    release-cap: 3
+    call-timeout: 5s
+  reaper:
+    enabled: true
+    interval: 5s
+    batch-size: 100
+    max-batches: 10
+    call-timeout: 5s

@@ -39,7 +39,9 @@ PostgreSQL owns leases. Redis Streams is not used for leasing.
 5. **Redis role**: after commit, `PUBLISH wake:{queue}` cuts polling latency. Hints may be
    lost or duplicated, so workers always fall back to adaptive polling.
 
-Defaults: `ttl = 30s`, heartbeat every `ttl/3`, self-fence margin `ttl/3`. All are configurable per queue.
+Defaults (as implemented, `scheduler.worker.*`): `lease-ttl = 30s`, `heartbeat-interval = 5s`,
+`self-fence-margin = 5s` (a job is cancelled after 25 s without a successful renewal). They are
+worker-wide settings; `job-timeout` and `concurrency` are per queue.
 
 ## Race conditions addressed
 
