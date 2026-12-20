@@ -2,6 +2,8 @@ package com.example.scheduler.worker;
 
 import com.example.scheduler.execution.application.AttemptService;
 import com.example.scheduler.handler.HandlerRegistry;
+import com.example.scheduler.observability.JobTracing;
+import com.example.scheduler.observability.SchedulerMetrics;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,18 +42,26 @@ public final class WorkerPool implements SmartLifecycle {
     private final AtomicBoolean running = new AtomicBoolean();
     private final JobExecutor executor;
     private final HeartbeatService heartbeat;
+    private final SchedulerMetrics metrics;
     private final List<Thread> pollers = new ArrayList<>();
     private CountDownLatch stopSignal;
     private ScheduledExecutorService heartbeatThread;
 
     public WorkerPool(AttemptService attempts, HandlerRegistry handlers, WorkerProperties settings, String workerId) {
+        this(attempts, handlers, settings, workerId, SchedulerMetrics.noop(), JobTracing.noop());
+    }
+
+    public WorkerPool(AttemptService attempts, HandlerRegistry handlers, WorkerProperties settings, String workerId,
+                      SchedulerMetrics metrics, JobTracing tracing) {
         this.attempts = attempts;
         this.settings = settings;
         this.workerId = workerId;
+        this.metrics = metrics;
         this.executor = new JobExecutor(attempts, handlers, inFlight, cancelAll::get,
-                settings.callTimeout(), settings.releaseCap());
+                settings.callTimeout(), settings.releaseCap(), metrics, tracing);
         this.heartbeat = new HeartbeatService(attempts, inFlight, settings.leaseTtl(),
-                settings.heartbeatInterval(), settings.selfFenceAfter());
+                settings.heartbeatInterval(), settings.selfFenceAfter(), metrics);
+        metrics.activeJobsGauge(activeJobs::get);
     }
 
     @Override
@@ -67,7 +77,7 @@ public final class WorkerPool implements SmartLifecycle {
         heartbeatThread.scheduleWithFixedDelay(this::safeHeartbeat, interval, interval, TimeUnit.MILLISECONDS);
         pollers.clear();
         for (WorkerProperties.Queue queue : settings.queues()) {
-            var runner = new QueueRunner(queue, settings, attempts, executor, workerId, stopSignal, activeJobs);
+            var runner = new QueueRunner(queue, settings, attempts, executor, workerId, stopSignal, activeJobs, metrics);
             pollers.add(Thread.ofVirtual().name("poller-" + queue.name()).start(runner));
         }
         log.info("Worker pool started: worker={}, queues={}", workerId,

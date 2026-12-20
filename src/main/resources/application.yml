@@ -39,7 +39,25 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health, prometheus
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}
+  # OTLP trace export is off unless management.opentelemetry.tracing.export.otlp.endpoint is set
+  # (docker-compose sets MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT to Jaeger). Setting it to an
+  # empty string here would make Boot build an exporter with an invalid endpoint.
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true   # submit latency quantiles in Prometheus
+  otlp:
+    metrics:
+      export:
+        enabled: false        # metrics are scraped by Prometheus instead
+  logging:
+    export:
+      otlp:
+        enabled: false
   endpoint:
     health:
       probes:
@@ -61,6 +79,10 @@ scheduler:
     max-delay: 10m
   storage:
     default-query-timeout: 5s
+  metrics:
+    queue-depth-interval: 15s
+  demo-handlers:
+    enabled: ${DEMO_HANDLERS:false}   # registers demo.sleep, for docker-compose and load tests
   worker:
     enabled: true
     id: ""                     # blank: hostname-pid-random

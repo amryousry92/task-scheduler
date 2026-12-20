@@ -9,10 +9,12 @@ import com.example.scheduler.job.domain.IdempotencyConflictException;
 import com.example.scheduler.job.domain.Job;
 import com.example.scheduler.job.domain.JobState;
 import com.example.scheduler.job.domain.NewJob;
+import com.example.scheduler.job.domain.QueueDepth;
 import com.example.scheduler.job.domain.SubmitResult;
 import com.example.scheduler.shared.Ids;
 import com.example.scheduler.shared.OpContext;
 import com.example.scheduler.shared.jdbc.Jdbc;
+import com.example.scheduler.shared.jdbc.JsonMaps;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
@@ -24,8 +26,9 @@ public final class JdbcJobRepository implements JobRepository {
     // ON CONFLICT DO NOTHING waits for a concurrent insert of the same key to commit or roll back,
     // so the follow-up SELECT always sees the winner.
     private static final String INSERT = """
-            INSERT INTO jobs (id, queue, job_type, priority, payload, idempotency_key, state, run_at, max_attempts)
-            VALUES (?, ?, ?, ?, ?::jsonb, ?, 'PENDING', COALESCE(?, now()), ?)
+            INSERT INTO jobs (id, queue, job_type, priority, payload, idempotency_key, state, run_at, max_attempts,
+                              trace_context)
+            VALUES (?, ?, ?, ?, ?::jsonb, ?, 'PENDING', COALESCE(?, now()), ?, ?::jsonb)
             ON CONFLICT (queue, idempotency_key) DO NOTHING
             RETURNING id
             """;
@@ -43,6 +46,14 @@ public final class JdbcJobRepository implements JobRepository {
                    last_error_type, last_error_message, dead_reason, dead_at, created_at, updated_at
               FROM jobs
              WHERE id = ?
+            """;
+
+    // Terminal COMPLETED/CANCELLED rows are excluded: they are the bulk of the table and not a backlog.
+    private static final String QUEUE_DEPTHS = """
+            SELECT queue, state, count(*) AS jobs
+              FROM jobs
+             WHERE state IN ('PENDING', 'RETRYING', 'RUNNING', 'DEAD_LETTER')
+             GROUP BY queue, state
             """;
 
     private final Jdbc jdbc;
@@ -66,6 +77,7 @@ public final class JdbcJobRepository implements JobRepository {
                 ps.setString(6, job.idempotencyKey());
                 ps.setTimestamp(7, timestamp(job.runAt()));
                 ps.setInt(8, job.maxAttempts() != null ? job.maxAttempts() : defaultMaxAttempts);
+                ps.setString(9, JsonMaps.toJson(job.traceContext()));
             }, rs -> rs.getObject("id", UUID.class));
             if (!inserted.isEmpty()) {
                 return new SubmitResult(inserted.getFirst(), true);
@@ -91,6 +103,12 @@ public final class JdbcJobRepository implements JobRepository {
     public Optional<Job> findById(OpContext ctx, UUID id) {
         return jdbc.query(ctx, FIND_BY_ID, ps -> ps.setObject(1, id), JdbcJobRepository::mapJob)
                 .stream().findFirst();
+    }
+
+    @Override
+    public List<QueueDepth> queueDepths(OpContext ctx) {
+        return jdbc.query(ctx, QUEUE_DEPTHS, ps -> { }, rs -> new QueueDepth(
+                rs.getString("queue"), JobState.valueOf(rs.getString("state")), rs.getLong("jobs")));
     }
 
     private static Job mapJob(ResultSet rs) throws SQLException {

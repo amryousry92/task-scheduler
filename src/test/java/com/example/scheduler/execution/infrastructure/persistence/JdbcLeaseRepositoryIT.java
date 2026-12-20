@@ -69,6 +69,18 @@ class JdbcLeaseRepositoryIT {
     }
 
     @Test
+    void claimReturnsTheStoredTraceContext() {
+        var context = Map.of("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "tracestate", "v=1");
+        jobs.submit(ctx, new NewJob(QUEUE, "t", 0, "{}", "traced", null, null, context));
+        submit("untraced");
+
+        List<LeasedJob> claimed = attempts.claim(ctx, QUEUE, "w", 10, TTL);
+
+        assertThat(claimed).extracting(LeasedJob::traceContext).containsExactlyInAnyOrder(context, Map.of());
+        assertThat(Sql.count("SELECT count(*) FROM jobs WHERE trace_context IS NULL")).isEqualTo(1);
+    }
+
+    @Test
     void claimSkipsFutureRunningAndOtherQueueJobs() {
         submit("due");
         jobs.submit(ctx, new NewJob(QUEUE, "t", 0, "{}", "future", null, java.time.Instant.now().plusSeconds(3600)));

@@ -2,6 +2,7 @@ package com.example.scheduler.recovery;
 
 import com.example.scheduler.execution.application.AttemptService;
 import com.example.scheduler.execution.domain.ReapResult;
+import com.example.scheduler.observability.SchedulerMetrics;
 import com.example.scheduler.shared.OpContext;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -25,6 +26,7 @@ public final class LeaseReaper implements SmartLifecycle {
 
     private final AttemptService attempts;
     private final ReaperProperties settings;
+    private final SchedulerMetrics metrics;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicLong retried = new AtomicLong();
     private final AtomicLong deadLettered = new AtomicLong();
@@ -32,8 +34,13 @@ public final class LeaseReaper implements SmartLifecycle {
     private ScheduledExecutorService thread;
 
     public LeaseReaper(AttemptService attempts, ReaperProperties settings) {
+        this(attempts, settings, SchedulerMetrics.noop());
+    }
+
+    public LeaseReaper(AttemptService attempts, ReaperProperties settings, SchedulerMetrics metrics) {
         this.attempts = attempts;
         this.settings = settings;
+        this.metrics = metrics;
     }
 
     @Override
@@ -58,6 +65,7 @@ public final class LeaseReaper implements SmartLifecycle {
                 }
                 retried.addAndGet(result.retried());
                 deadLettered.addAndGet(result.deadLettered());
+                metrics.leasesExpired(result.retried(), result.deadLettered());
                 if (result.total() > 0) {
                     log.info("Reaped {} expired leases: {} re-queued, {} dead-lettered",
                             result.total(), result.retried(), result.deadLettered());

@@ -2,6 +2,7 @@ package com.example.scheduler.worker;
 
 import com.example.scheduler.execution.application.AttemptService;
 import com.example.scheduler.execution.domain.LeasedJob;
+import com.example.scheduler.observability.SchedulerMetrics;
 import com.example.scheduler.shared.OpContext;
 import java.time.Duration;
 import java.util.List;
@@ -29,9 +30,11 @@ final class QueueRunner implements Runnable {
     private final CountDownLatch stopSignal;
     private final AtomicInteger activeJobs;
     private final Semaphore permits;
+    private final SchedulerMetrics metrics;
 
     QueueRunner(WorkerProperties.Queue queue, WorkerProperties settings, AttemptService attempts,
-                JobExecutor executor, String workerId, CountDownLatch stopSignal, AtomicInteger activeJobs) {
+                JobExecutor executor, String workerId, CountDownLatch stopSignal, AtomicInteger activeJobs,
+                SchedulerMetrics metrics) {
         this.queue = queue;
         this.settings = settings;
         this.attempts = attempts;
@@ -40,6 +43,7 @@ final class QueueRunner implements Runnable {
         this.stopSignal = stopSignal;
         this.activeJobs = activeJobs;
         this.permits = new Semaphore(queue.concurrency());
+        this.metrics = metrics;
     }
 
     @Override
@@ -60,6 +64,7 @@ final class QueueRunner implements Runnable {
                 continue;
             }
             permits.release(free - claimed.size());
+            metrics.claimed(queue.name(), claimed.size());
             long claimedAt = System.nanoTime();
             for (LeasedJob job : claimed) {
                 dispatch(job, claimedAt);

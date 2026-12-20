@@ -15,6 +15,7 @@ import com.example.scheduler.execution.domain.RenewResult;
 import com.example.scheduler.job.domain.DeadReason;
 import com.example.scheduler.shared.OpContext;
 import com.example.scheduler.shared.jdbc.Jdbc;
+import com.example.scheduler.shared.jdbc.JsonMaps;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -54,7 +55,8 @@ public final class JdbcLeaseRepository implements LeaseRepository {
               FROM picked
              WHERE j.id = picked.id
             RETURNING j.id, j.queue, j.job_type, j.priority, j.payload::text AS payload, j.attempts,
-                      j.max_attempts, j.lease_token, j.lease_owner, j.lease_acquired_at, j.lease_expires_at
+                      j.max_attempts, j.lease_token, j.lease_owner, j.lease_acquired_at, j.lease_expires_at,
+                      j.trace_context::text AS trace_context
             """;
 
     private static final String RENEW = """
@@ -189,7 +191,8 @@ public final class JdbcLeaseRepository implements LeaseRepository {
                 rs.getString("payload"),
                 rs.getInt("attempts"),
                 rs.getInt("max_attempts"),
-                instant(rs, "lease_acquired_at")));
+                instant(rs, "lease_acquired_at"),
+                JsonMaps.fromJson(rs.getString("trace_context"))));
     }
 
     @Override

@@ -37,9 +37,13 @@ class MigrationRollbackIT {
                 "index:jobs_claim_idx", "index:jobs_expired_lease_idx", "index:jobs_dead_letter_idx",
                 "index:dead_letter_entries_queue_time_idx");
 
+        assertThat(columns("jobs")).contains("trace_context");
+
+        runScript("db/rollback/U2__job_trace_context.sql");
+        assertThat(columns("jobs")).doesNotContain("trace_context");
         runScript("db/rollback/U1__core_schema.sql");
         assertThat(schemaObjects()).isEmpty();
-        assertThat(query("SELECT count(*) FROM flyway_schema_history WHERE version = '1'")).containsExactly("0");
+        assertThat(query("SELECT count(*) FROM flyway_schema_history WHERE version IN ('1', '2')")).containsExactly("0");
 
         PostgresTestSupport.migrate();
         assertThat(schemaObjects()).isEqualTo(before);
@@ -57,6 +61,10 @@ class MigrationRollbackIT {
     void claimIndexIsPartialOnClaimableStates() throws Exception {
         String def = query("SELECT indexdef FROM pg_indexes WHERE indexname = 'jobs_claim_idx'").getFirst();
         assertThat(def).contains("(queue, priority DESC, run_at)").contains("'PENDING'").contains("'RETRYING'");
+    }
+
+    private List<String> columns(String table) throws SQLException {
+        return query("SELECT column_name FROM information_schema.columns WHERE table_name = '" + table + "' ORDER BY 1");
     }
 
     private static String[] quoted(Enum<?>[] values) {
