@@ -4,7 +4,7 @@
 #   runtime  (default) builds the jar inside Docker, so `docker compose up --build` works from a clean clone.
 #   prebuilt copies a jar built on the host (make up), for machines where Docker can't reach Maven Central.
 
-FROM maven:3.9-eclipse-temurin-25 AS build
+FROM maven:3.10.2-eclipse-temurin-27 AS build
 WORKDIR /build
 COPY pom.xml checkstyle.xml ./
 COPY src ./src
