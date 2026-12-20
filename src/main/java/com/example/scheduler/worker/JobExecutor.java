@@ -113,6 +113,9 @@ final class JobExecutor {
                 log.warn("Lease lost for job {}; result dropped, the job belongs to another worker now", id);
                 return "lease_lost";
             }
+            if (stopReason == RunningJob.State.CANCELLED && failure != null) {
+                return attempts.cancel(call, job.lease()) ? "cancelled" : "lease_lost";
+            }
             if (failure == null) {
                 if (!attempts.complete(call, job.lease())) {
                     log.warn("Job {} finished but its lease was gone; result dropped", id);
@@ -125,7 +128,7 @@ final class JobExecutor {
                 case TIMEOUT -> recordFailure(call, job,
                         new JobTimeoutException(jobTimeout, failure.getClass().getName()), "timeout");
                 case SHUTDOWN -> recordRelease(call, job);
-                case LEASE_LOST, FINISHING -> throw new IllegalStateException("unreachable: " + stopReason);
+                case LEASE_LOST, CANCELLED, FINISHING -> throw new IllegalStateException("unreachable: " + stopReason);
             };
         } catch (RuntimeException e) {
             log.error("Could not record the outcome of job {}; its lease will expire and the reaper will retry it", id, e);

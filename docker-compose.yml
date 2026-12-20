@@ -14,6 +14,8 @@ x-app-env: &app-env
   SCHEDULER_WORKER_SELF_FENCE_MARGIN: 3s
   SCHEDULER_REAPER_INTERVAL: 2s
   SCHEDULER_METRICS_QUEUE_DEPTH_INTERVAL: 5s
+  SCHEDULER_METRICS_QUEUE_DEPTH_ENABLED: "false"    # sampled once, on app (below)
+  API_KEY: ${API_KEY:-local-dev-key}                # local only; send as X-API-Key
 
 # /readyz over plain bash: the JRE image has no curl or wget.
 x-app-healthcheck: &app-healthcheck
@@ -50,11 +52,14 @@ services:
 
   # API + worker. The API port is published; k6 submits here.
   app:
-    build: .
+    build:
+      context: .
+      target: ${DOCKER_TARGET:-runtime}   # make up uses prebuilt (jar built on the host)
     image: task-scheduler:local
     environment:
       <<: *app-env
       SCHEDULER_WORKER_ID: app
+      SCHEDULER_METRICS_QUEUE_DEPTH_ENABLED: "true"
     ports:
       - "8080:8080"
     depends_on:
@@ -90,9 +95,10 @@ services:
   grafana:
     image: grafana/grafana:12.1.0
     environment:
+      # Local use: anyone can view dashboards; editing needs the admin login.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
-      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
       - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro

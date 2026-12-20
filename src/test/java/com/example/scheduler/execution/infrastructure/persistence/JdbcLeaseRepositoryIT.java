@@ -293,6 +293,17 @@ class JdbcLeaseRepositoryIT {
         assertThat(jobRow(id)).containsEntry("state", "RETRYING");
     }
 
+    @Test
+    void cancelRequestedWhileRunningWinsOverRetry() {
+        UUID id = submit("k");
+        LeasedJob job = attempts.claim(ctx, QUEUE, "w", 1, TTL).getFirst();
+        Sql.update("UPDATE jobs SET cancel_requested = true WHERE id = ?", id);
+
+        attempts.fail(ctx, job, new RuntimeException("boom"));
+
+        assertThat(jobRow(id)).containsEntry("state", "CANCELLED").containsEntry("lease_owner", null);
+    }
+
     // --- release ---------------------------------------------------------------------------------
 
     @Test

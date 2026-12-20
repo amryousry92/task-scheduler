@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.scheduler.support.PostgresTestSupport;
 import com.example.scheduler.support.RedisTestSupport;
+import com.example.scheduler.support.Sql;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -85,9 +86,84 @@ class JobApiIT {
         assertThat(get("/jobs/" + UUID.randomUUID()).statusCode()).isEqualTo(404);
     }
 
+    @Test
+    void missingOrWrongApiKeyIs401() throws Exception {
+        var noKey = client.send(HttpRequest.newBuilder(URI.create(base() + "/jobs/" + UUID.randomUUID())).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(noKey.statusCode()).isEqualTo(401);
+        var wrongKey = client.send(HttpRequest.newBuilder(URI.create(base() + "/jobs/" + UUID.randomUUID()))
+                .header("X-API-Key", "test-api-kez").build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(wrongKey.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void oversizedPayloadIs413() throws Exception {
+        String big = "x".repeat(70_000);
+        var response = post("big", "{\"queue\":\"q\",\"type\":\"t\",\"payload\":{\"blob\":\"" + big + "\"}}");
+        assertThat(response.statusCode()).isEqualTo(413);
+        assertThat(Sql.count("SELECT count(*) FROM jobs")).isZero();
+    }
+
+    @Test
+    void cancellingAQueuedJobCancelsItAndFinishedJobsAreConflicts() throws Exception {
+        String id = id(post("c1", "{\"queue\":\"q\",\"type\":\"t\"}").body());
+
+        var cancelled = postEmpty("/jobs/" + id + "/cancel");
+        assertThat(cancelled.statusCode()).isEqualTo(200);
+        assertThat(cancelled.body()).contains("\"state\":\"CANCELLED\"");
+        assertThat(get("/jobs/" + id).body()).contains("\"state\":\"CANCELLED\"");
+
+        assertThat(postEmpty("/jobs/" + id + "/cancel").statusCode()).isEqualTo(409);
+        assertThat(postEmpty("/jobs/" + UUID.randomUUID() + "/cancel").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void cancellingARunningJobFlagsIt() throws Exception {
+        String id = id(post("c2", "{\"queue\":\"q\",\"type\":\"t\"}").body());
+        Sql.update("UPDATE jobs SET state = 'RUNNING', lease_owner = 'w', lease_token = 1, attempts = 1, "
+                + "lease_acquired_at = now(), lease_expires_at = now() + interval '1 minute' WHERE id = ?::uuid", id);
+
+        var response = postEmpty("/jobs/" + id + "/cancel");
+
+        assertThat(response.statusCode()).isEqualTo(202);
+        assertThat(response.body()).contains("\"cancelRequested\":true");
+        assertThat(Sql.one("SELECT state, cancel_requested FROM jobs WHERE id = ?::uuid", id))
+                .containsEntry("state", "RUNNING").containsEntry("cancel_requested", true);
+    }
+
+    @Test
+    void replayMovesDeadLetteredJobBackToPending() throws Exception {
+        String id = id(post("r1", "{\"queue\":\"q\",\"type\":\"t\"}").body());
+        assertThat(postEmpty("/jobs/" + id + "/replay").statusCode()).as("not dead-lettered yet").isEqualTo(409);
+        Sql.update("UPDATE jobs SET state = 'DEAD_LETTER', attempts = 5, dead_reason = 'MAX_ATTEMPTS', dead_at = now() "
+                + "WHERE id = ?::uuid", id);
+        Sql.update("INSERT INTO dead_letter_entries (job_id, queue, reason, attempts, lease_token) "
+                + "VALUES (?::uuid, 'q', 'MAX_ATTEMPTS', 5, 5)", id);
+
+        var response = postEmpty("/jobs/" + id + "/replay");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(Sql.one("SELECT state, attempts, redrive_count, dead_reason FROM jobs WHERE id = ?::uuid", id))
+                .containsEntry("state", "PENDING").containsEntry("attempts", 0).containsEntry("redrive_count", 1)
+                .containsEntry("dead_reason", null);
+        assertThat(Sql.count("SELECT count(*) FROM dead_letter_entries WHERE job_id = ?::uuid AND redriven_at IS NOT NULL", id))
+                .isEqualTo(1);
+        assertThat(postEmpty("/jobs/" + UUID.randomUUID() + "/replay").statusCode()).isEqualTo(404);
+    }
+
+    private String base() {
+        return "http://localhost:" + port;
+    }
+
+    private HttpResponse<String> postEmpty(String path) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(base() + path)).header("X-API-Key", "test-api-key")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> post(String key, String body) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/jobs"))
                 .header("Content-Type", "application/json")
+                .header("X-API-Key", "test-api-key")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (key != null) {
             request.header("Idempotency-Key", key);
@@ -96,8 +172,8 @@ class JobApiIT {
     }
 
     private HttpResponse<String> get(String path) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).build(),
-                HttpResponse.BodyHandlers.ofString());
+        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("X-API-Key", "test-api-key").build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static String id(String body) {

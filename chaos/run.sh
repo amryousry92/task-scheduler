@@ -13,13 +13,14 @@ KILL_EVERY=${KILL_EVERY:-8}
 RATE=${RATE:-40}
 JOB_MS=${JOB_MS:-1500}
 BASE_URL=${BASE_URL:-http://localhost:8080}
+API_KEY=${API_KEY:-local-dev-key}
 DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-240}
 RUN_ID="chaos-$(date +%s)"
 
 docker compose up -d --wait --scale worker="$WORKERS" >/dev/null
 echo "== Chaos run ${RUN_ID}: ${RATE} jobs/s of ${JOB_MS} ms for ${DURATION}s, SIGKILL a worker every ${KILL_EVERY}s"
 
-k6 run --quiet -e BASE_URL="$BASE_URL" -e RATE="$RATE" -e DURATION="${DURATION}s" -e JOB_MS="$JOB_MS" \
+k6 run --quiet -e BASE_URL="$BASE_URL" -e API_KEY="$API_KEY" -e RATE="$RATE" -e DURATION="${DURATION}s" -e JOB_MS="$JOB_MS" \
   -e RUN_ID="$RUN_ID" bench/submit.js &
 k6_pid=$!
 

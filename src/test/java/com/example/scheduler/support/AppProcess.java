@@ -13,6 +13,8 @@ import java.util.stream.Stream;
 /** The packaged jar running as a separate OS process against the test containers. */
 public final class AppProcess implements AutoCloseable {
 
+    public static final String API_KEY = "test-api-key";
+
     private final Process process;
     private final Path log;
     private final int port;
@@ -32,6 +34,8 @@ public final class AppProcess implements AutoCloseable {
         List<String> command = new ArrayList<>(List.of(
                 javaExecutable(), "-jar", packagedJar().toString(),
                 "--server.port=" + port,
+                "--management.server.port=" + Http.unusedPort(),
+                "--scheduler.api.key=" + API_KEY,
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
