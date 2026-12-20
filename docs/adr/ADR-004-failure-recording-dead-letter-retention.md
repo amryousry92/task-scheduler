@@ -1,6 +1,6 @@
 # ADR-004: Failure recording and dead-letter retention
 
-- Status: Accepted
+- Status: Accepted, amended 2026-12-20 (state names, `dead_letter_entries`)
 - Date: 2026-12-20
 
 ## Context
@@ -19,7 +19,7 @@ makes that change:
 
 | `outcome` | Written by | Error columns |
 |---|---|---|
-| `SUCCEEDED` | worker, fenced complete | empty |
+| `COMPLETED` | worker, fenced complete | empty |
 | `FAILED_RETRYABLE` | worker, fenced fail | from the handler exception |
 | `FAILED_PERMANENT` | worker, fenced fail (`NonRetryableException`) | from the handler exception |
 | `LEASE_EXPIRED` | reaper | `error_type = LeaseExpired`, last heartbeat time in the message |
@@ -36,37 +36,41 @@ It is recorded as a log line and a `lease_lost` metric.
 |---|---|---|
 | `error_type` | exception class name (root cause) | 256 chars |
 | `error_message` | root-cause message | 2 KB |
-| `error_detail` | stack trace, root cause first, frames from our packages kept first | 16 KB |
+| `error_detail` | stack trace of the root cause, then the outermost exception type | 16 KB |
 
 - Values are truncated, never rejected. Writing a failure must never block the state change.
 - Handlers can implement `SafeMessage` to provide a message without payload data. Otherwise the
   engine stores the exception message as-is, and handler authors must not put secrets or personal data
   in exception messages. This is a documented SPI rule.
 
-### 3. Failed jobs stay on the `jobs` table as `DEAD`
+### 3. Failed jobs stay on the `jobs` table as `DEAD_LETTER`, with an entry log
 
-- On the move to `DEAD`, the engine sets `dead_reason`, `dead_at` and the `last_*` copies of the final attempt.
+- On the move to `DEAD_LETTER`, the engine sets `dead_reason`, `dead_at` and the `last_*` copies of the final attempt.
 - `dead_reason` is one of:
   - `MAX_ATTEMPTS`: retryable failures used up `max_attempts`
   - `NON_RETRYABLE`: handler threw `NonRetryableException`
   - `RELEASE_CAP`: released at shutdown too many times (ADR-003)
-- A separate dead-letter table was rejected. Moving rows between tables adds a copy step that can
-  fail halfway, and replay becomes a cross-table move instead of a single fenced `UPDATE`.
+- The job row is **not moved** to another table. Replay and redrive stay a single fenced `UPDATE`.
+- **Amendment:** each dead-lettering also inserts an immutable `dead_letter_entries` row (reason,
+  attempts, lease token, final error, `redriven_at`). It is written in the same statement as the
+  state change, so the two cannot disagree. A job that is redriven and fails again gets a second
+  entry, so the full dead-letter history survives redrives. `UNIQUE (job_id, lease_token)` allows
+  one entry per attempt.
 
 ### 4. Retention
 
-- `DEAD` jobs, their attempts and their effects are **never archived automatically**. They leave only
+- `DEAD_LETTER` jobs, their attempts and their effects are **never archived automatically**. They leave only
   through redrive (ADR-005), manual replay, or an explicit purge.
-- `SUCCEEDED` / `CANCELLED` jobs are archived after a retention window (default 14 days).
+- `COMPLETED` / `CANCELLED` jobs are archived after a retention window (default 14 days).
 
 ### 5. Read API
 
 - `GET /jobs/failed?queue=&reason=&since=&limit=&cursor=` lists jobs with reason, attempts,
-  redrive count and last error. It is served by the partial index `(queue, dead_at) WHERE state = 'DEAD'`.
+  redrive count and last error. It is served by the partial index `(queue, dead_at) WHERE state = 'DEAD_LETTER'`.
 - `GET /jobs/{id}/attempts` returns the full attempt history.
 
 ## Consequences
 
 - One query answers "why did this job fail?", including crashes the handler never saw.
-- The `DEAD` backlog grows until redriven or purged. A metric and alert on `DEAD` count per queue are part of the observability phase.
+- The `DEAD_LETTER` backlog grows until redriven or purged. A metric and alert on `DEAD_LETTER` count per queue are part of the observability phase.
 - Storage per attempt is bounded (about 18 KB at worst).

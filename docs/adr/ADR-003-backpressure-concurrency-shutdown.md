@@ -46,7 +46,7 @@ Shutdown order is enforced with Spring `SmartLifecycle` phases (highest phase st
 4. **At the deadline**: interrupt the handlers that are still running, then **explicitly release** their leases:
    `UPDATE jobs SET state='PENDING', run_at=now(), attempts=attempts-1, lease_owner=NULL WHERE id=:id AND lease_token=:token AND state='RUNNING'`.
    A shutdown is not a job failure, so the attempt is refunded. A separate `release_count` is capped,
-   and goes to `DEAD` when exceeded, so that a job too long to ever finish within a deploy window
+   and goes to `DEAD_LETTER` when exceeded, so that a job too long to ever finish within a deploy window
    cannot loop forever.
 5. **Stop heartbeats**, then close the Redis and DB pools.
 
