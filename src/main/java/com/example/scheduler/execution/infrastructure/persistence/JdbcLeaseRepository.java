@@ -10,6 +10,7 @@ import com.example.scheduler.execution.domain.FailureDecision;
 import com.example.scheduler.execution.domain.Lease;
 import com.example.scheduler.execution.domain.LeasedJob;
 import com.example.scheduler.execution.domain.ReapResult;
+import com.example.scheduler.execution.domain.ReleaseOutcome;
 import com.example.scheduler.execution.domain.RenewResult;
 import com.example.scheduler.job.domain.DeadReason;
 import com.example.scheduler.shared.OpContext;
@@ -128,6 +129,30 @@ public final class JdbcLeaseRepository implements LeaseRepository {
             RETURNING job_id
             """;
 
+    // Shutdown is not the job's fault, so the attempt is refunded (attempts - 1).
+    private static final String RELEASE = """
+            WITH p AS (SELECT ?::uuid AS job_id, ?::bigint AS token, ?::text AS worker),
+            upd AS (
+                UPDATE jobs j
+                   SET state = 'PENDING', run_at = now(), attempts = j.attempts - 1,
+                       release_count = j.release_count + 1, lease_owner = NULL, lease_expires_at = NULL,
+                       last_outcome = 'RELEASED', updated_at = now()
+                  FROM p
+                 WHERE j.id = p.job_id AND j.lease_token = p.token AND j.state = 'RUNNING'
+                RETURNING j.id, j.attempts + 1 AS attempt_no, j.lease_token, j.lease_acquired_at, p.worker
+            )
+            INSERT INTO job_attempts (job_id, attempt_no, lease_token, worker_id, started_at, outcome)
+            SELECT id, attempt_no, lease_token, worker, lease_acquired_at, 'RELEASED' FROM upd
+            RETURNING job_id
+            """;
+
+    private static final String LOCK_FOR_RELEASE = """
+            SELECT release_count
+              FROM jobs
+             WHERE id = ? AND lease_token = ? AND state = 'RUNNING'
+               FOR UPDATE
+            """;
+
     // Locks the expired rows for the rest of the reaper transaction. A late heartbeat waits on the
     // lock and then finds the row no longer RUNNING with its token.
     private static final String SELECT_EXPIRED = """
@@ -216,6 +241,31 @@ public final class JdbcLeaseRepository implements LeaseRepository {
     @Override
     public boolean deadLetter(OpContext ctx, Lease lease, DeadReason reason, AttemptOutcome outcome, ErrorInfo error) {
         return jdbc.withConnection(ctx, c -> deadLetter(ctx, c, lease, reason, outcome, error));
+    }
+
+    @Override
+    public ReleaseOutcome release(OpContext ctx, Lease lease, int releaseCap) {
+        return jdbc.inTransaction(ctx, c -> {
+            List<Integer> releaseCount = jdbc.query(ctx, c, LOCK_FOR_RELEASE, ps -> {
+                ps.setObject(1, lease.jobId());
+                ps.setLong(2, lease.token());
+            }, rs -> rs.getInt("release_count"));
+            if (releaseCount.isEmpty()) {
+                return ReleaseOutcome.LOST;
+            }
+            if (releaseCount.getFirst() >= releaseCap) {
+                ErrorInfo error = ErrorInfo.of("ReleaseCap",
+                        "released at shutdown %d times (cap %d)".formatted(releaseCount.getFirst(), releaseCap));
+                deadLetter(ctx, c, lease, DeadReason.RELEASE_CAP, AttemptOutcome.RELEASED, error);
+                return ReleaseOutcome.DEAD_LETTERED;
+            }
+            jdbc.query(ctx, c, RELEASE, ps -> {
+                ps.setObject(1, lease.jobId());
+                ps.setLong(2, lease.token());
+                ps.setString(3, lease.owner());
+            }, rs -> rs.getObject(1));
+            return ReleaseOutcome.RELEASED;
+        });
     }
 
     @Override

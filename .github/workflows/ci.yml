@@ -1,0 +1,47 @@
+name: ci
+
+# Every push to a pull request: run unit + integration tests and build the jar.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: test and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # verify = compile, unit tests (Surefire), package, integration tests (Failsafe, Testcontainers
+      # uses the runner's Docker). The jar is built before the integration tests, which start it.
+      - name: Test and package
+        run: mvn -B -ntp verify
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-scheduler-jar
+          path: target/task-scheduler-*.jar
+          if-no-files-found: error
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/

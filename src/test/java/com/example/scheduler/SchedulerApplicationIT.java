@@ -6,19 +6,24 @@ import com.example.scheduler.execution.application.AttemptService;
 import com.example.scheduler.job.application.JobRepository;
 import com.example.scheduler.job.domain.JobState;
 import com.example.scheduler.job.domain.NewJob;
+import com.example.scheduler.recovery.LeaseReaper;
 import com.example.scheduler.shared.OpContext;
 import com.example.scheduler.support.PostgresTestSupport;
+import com.example.scheduler.worker.WorkerPool;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Duration;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /** Wiring check: the real Spring context, pool settings and Flyway against PostgreSQL. */
 @SpringBootTest
+// Closed after the class so its worker pool and reaper don't touch other test classes' rows.
+@DirtiesContext
 class SchedulerApplicationIT {
 
     @DynamicPropertySource
@@ -37,6 +42,19 @@ class SchedulerApplicationIT {
 
     @Autowired
     AttemptService attemptService;
+
+    @Autowired
+    WorkerPool workerPool;
+
+    @Autowired
+    LeaseReaper leaseReaper;
+
+    @Test
+    void workerPoolAndReaperAreRunning() {
+        assertThat(workerPool.isRunning()).isTrue();
+        assertThat(leaseReaper.isRunning()).isTrue();
+        assertThat(workerPool.workerId()).isNotBlank();
+    }
 
     @Test
     void poolIsFixedSizeAndFailsFast() {

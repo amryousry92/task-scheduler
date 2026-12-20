@@ -31,7 +31,7 @@ Downstream systems, the DB pool and pod memory are the real limits.
 | Acquisition | Free permits only; adaptive idle polling (100 ms → 5 s exponential, reset on a wake hint or a non-empty poll). |
 | Downstream | Redis token bucket per downstream key, checked **before** acquiring. If Redis is unavailable, **fail closed**: acquire nothing and fall back to the local static limit. |
 | Downstream overload signal | Handler throws `RetryableException` (429/503) → backoff with jitter. Repeated signals trip a per-queue circuit breaker that pauses acquisition. |
-| Lease extension under load | Heartbeats are batched and run on a dedicated platform thread with its own reserved connection, so a saturated executor cannot starve them. |
+| Lease extension under load | Heartbeats are batched (one statement for all held leases) and run on a dedicated platform thread, so a saturated executor cannot starve them. They share the Hikari pool, which is sized so pollers, heartbeat and reaper always find a connection (job execution never holds one). |
 
 Pause and resume per queue (an operator flag in PG) stops acquisition across the fleet without a redeploy.
 
@@ -51,7 +51,18 @@ Shutdown order is enforced with Spring `SmartLifecycle` phases (highest phase st
 5. **Stop heartbeats**, then close the Redis and DB pools.
 
 Timing budget (must hold): `drain deadline + release + pool close < spring.lifecycle.timeout-per-shutdown-phase < terminationGracePeriodSeconds − preStop sleep`.
-Defaults: drain 30 s, phase timeout 45 s, grace period 60 s, preStop 5 s.
+Defaults: drain 30 s, cancel grace 5 s, call timeout 5 s, phase timeout 45 s, grace period 60 s, preStop 5 s.
+The worker pool refuses to start when `drain-timeout + cancel-grace + call-timeout` is not shorter than
+`spring.lifecycle.timeout-per-shutdown-phase`.
+
+### As implemented (plan 002)
+
+- `LeaseReaper` (phase `MAX − 500`) stops first, then `WorkerPool` (phase `MAX − 1000`), then the web
+  server and the pools. Spring Boot's shutdown hook turns SIGTERM and SIGINT into this sequence;
+  `ShutdownSignalIT` sends both signals to the packaged jar.
+- A job claimed just before shutdown may not be registered yet when the drain ends; it checks a
+  cancel-all flag right after registering and stops itself.
+- Readiness (`/readyz`) = `readinessState`, `db`, `redis`; liveness (`/healthz`) = `livenessState` only.
 
 If the process is SIGKILLed or OOM-killed, nothing is released, and the job is recovered
 through lease expiry (ADR-001) after at most `ttl`, with its attempt counted.
@@ -61,7 +72,7 @@ through lease expiry (ADR-001) after at most `ttl`, with its attempt counted.
 | Scenario | Handling |
 |---|---|
 | Leased more than can run | Impossible by construction: permits are taken before acquire |
-| Executor saturated, heartbeats delayed, leases expire | Dedicated heartbeat thread and connection; self-fence if renewal still fails |
+| Executor saturated, heartbeats delayed, leases expire | Dedicated heartbeat thread; self-fence after `lease-ttl − self-fence-margin` without a successful renewal |
 | Redis outage | Polling fallback; rate limiter fails closed to local static limit |
 | DB pool exhausted | Acquire fails fast (pool timeout < poll interval); in-flight jobs unaffected except completion retries |
 | Handler ignores interruption at shutdown deadline | Release is skipped for it (token still valid). The JVM exits and the lease expires; ADR-002 idempotency covers the overlap |

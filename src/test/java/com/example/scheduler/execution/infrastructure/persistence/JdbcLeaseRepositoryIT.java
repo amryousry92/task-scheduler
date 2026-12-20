@@ -8,6 +8,7 @@ import com.example.scheduler.execution.domain.FailureDecision;
 import com.example.scheduler.execution.domain.Lease;
 import com.example.scheduler.execution.domain.LeasedJob;
 import com.example.scheduler.execution.domain.ReapResult;
+import com.example.scheduler.execution.domain.ReleaseOutcome;
 import com.example.scheduler.execution.domain.RenewResult;
 import com.example.scheduler.handler.NonRetryableException;
 import com.example.scheduler.job.domain.DeadReason;
@@ -278,6 +279,50 @@ class JdbcLeaseRepositoryIT {
 
         assertThat(attempts.complete(ctx, zombie.lease())).isFalse();
         assertThat(jobRow(id)).containsEntry("state", "RETRYING");
+    }
+
+    // --- release ---------------------------------------------------------------------------------
+
+    @Test
+    void releaseReturnsJobToPendingAndRefundsTheAttempt() {
+        UUID id = submit("k");
+        Lease lease = attempts.claim(ctx, QUEUE, "w", 1, TTL).getFirst().lease();
+
+        assertThat(attempts.release(ctx, lease, 3)).isEqualTo(ReleaseOutcome.RELEASED);
+
+        assertThat(jobRow(id)).containsEntry("state", "PENDING").containsEntry("attempts", 0)
+                .containsEntry("release_count", 1).containsEntry("lease_owner", null)
+                .containsEntry("last_outcome", "RELEASED");
+        assertThat(attemptRows(id)).singleElement().satisfies(a -> assertThat(a)
+                .containsEntry("outcome", "RELEASED").containsEntry("attempt_no", 1));
+        LeasedJob again = attempts.claim(ctx, QUEUE, "w2", 1, TTL).getFirst();
+        assertThat(again.attempts()).isEqualTo(1);
+        assertThat(again.lease().token()).isEqualTo(2);
+    }
+
+    @Test
+    void releaseOverTheCapDeadLetters() {
+        UUID id = submit("k");
+        Sql.update("UPDATE jobs SET release_count = 3 WHERE id = ?", id);
+        Lease lease = attempts.claim(ctx, QUEUE, "w", 1, TTL).getFirst().lease();
+
+        assertThat(attempts.release(ctx, lease, 3)).isEqualTo(ReleaseOutcome.DEAD_LETTERED);
+
+        assertThat(jobRow(id)).containsEntry("state", "DEAD_LETTER").containsEntry("dead_reason", "RELEASE_CAP")
+                .containsEntry("last_error_type", "ReleaseCap");
+        assertThat(attemptRows(id)).singleElement().satisfies(a -> assertThat(a).containsEntry("outcome", "RELEASED"));
+        assertThat(deadLetterRows(id)).singleElement().satisfies(d -> assertThat(d).containsEntry("reason", "RELEASE_CAP"));
+    }
+
+    @Test
+    void releaseWithStaleTokenWritesNothing() {
+        UUID id = submit("k");
+        Lease lease = attempts.claim(ctx, QUEUE, "w", 1, TTL).getFirst().lease();
+        Lease stale = new Lease(id, lease.token() + 1, "w", lease.expiresAt());
+
+        assertThat(attempts.release(ctx, stale, 3)).isEqualTo(ReleaseOutcome.LOST);
+        assertThat(jobRow(id)).containsEntry("state", "RUNNING").containsEntry("release_count", 0);
+        assertThat(attemptRows(id)).isEmpty();
     }
 
     // --- reaper ----------------------------------------------------------------------------------

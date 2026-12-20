@@ -6,6 +6,7 @@ import com.example.scheduler.execution.domain.FailureDecision;
 import com.example.scheduler.execution.domain.Lease;
 import com.example.scheduler.execution.domain.LeasedJob;
 import com.example.scheduler.execution.domain.ReapResult;
+import com.example.scheduler.execution.domain.ReleaseOutcome;
 import com.example.scheduler.execution.domain.RenewResult;
 import com.example.scheduler.handler.NonRetryableException;
 import com.example.scheduler.job.domain.DeadReason;
@@ -61,6 +62,10 @@ public final class AttemptService {
                     leases.deadLetter(ctx, job.lease(), d.reason(), outcomeFor(d.reason()), info);
         };
         return new FailureResult(decision, applied);
+    }
+
+    public ReleaseOutcome release(OpContext ctx, Lease lease, int releaseCap) {
+        return leases.release(ctx, lease, releaseCap);
     }
 
     public ReapResult reapExpired(OpContext ctx, int batchSize) {
