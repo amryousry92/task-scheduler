@@ -47,6 +47,11 @@ task-scheduler/
     │   │   ├── worker/                    # Process runtime: poller, executor, heartbeat, shutdown
     │   │   │   └── ratelimit/             #   Redis token buckets
     │   │   ├── recovery/                  # Lease reaper, retry backoff, DLQ routing
+    │   │   ├── schedule/                  # Context: recurring (cron) schedules
+    │   │   │   ├── domain/                #   redrive policy (guardrails, limits)
+    │   │   │   ├── application/           #   RedriveDeadJobs use case
+    │   │   │   └── infrastructure/
+    │   │   │       └── persistence/       #   db-scheduler task registration (trigger only)
     │   │   └── shared/                    # DB clock, ids, metric naming
     │   └── resources/
     │       ├── application.yml
@@ -59,6 +64,7 @@ task-scheduler/
 
 Dependency rule: `domain` ← `application` ← `infrastructure`, `worker` and `recovery`.
 `worker` and `recovery` call `execution.application` only, never SQL directly.
+`schedule` creates jobs only through `job.application.SubmitJob`, the same path as clients.
 
 ## Data model (conceptual)
 
@@ -73,16 +79,29 @@ Dependency rule: `domain` ← `application` ← `infrastructure`, `worker` and `
 | `state` | `PENDING`, `RUNNING`, `SUCCEEDED`, `DEAD`, `CANCELLED` |
 | `attempts`, `max_attempts` | `attempts` is incremented **at acquisition**, not at failure |
 | `lease_owner`, `lease_token`, `lease_expires_at` | `lease_token` is a monotonic fencing token |
-| `cancel_requested` | read back by heartbeats |
-| `last_error`, `created_at`, `updated_at` | |
+| `cancel_requested`, `release_count` | read back by heartbeats; shutdown-release cap (ADR-003) |
+| `last_outcome`, `last_error_type`, `last_error_message` | copy of the latest failed attempt, for listing without joins (ADR-004) |
+| `dead_reason`, `dead_at` | set when `state = DEAD`: `MAX_ATTEMPTS`, `NON_RETRYABLE`, `RELEASE_CAP` (ADR-004) |
+| `schedule_name`, `scheduled_for` | set for jobs fired by a schedule (ADR-005) |
+| `created_at`, `updated_at` | |
 
 Supporting tables:
-- `job_attempts`: append-only history (token, worker, start, end, outcome, error).
+- `job_attempts`: append-only, **one row for every attempt however it ended**, including lease
+  expiry and shutdown release (ADR-004). Columns: token, worker, started_at, ended_at, outcome,
+  error_type, error_message, error_detail.
 - `job_effects`: `UNIQUE (job_id, effect_key)`, a ledger of side effects (ADR-002).
 - `outbox`: events written in the same transaction as state changes and relayed asynchronously.
+- `scheduled_tasks`: db-scheduler's own table, created by our Flyway migration (ADR-005).
+- `jobs.redrive_count`, `jobs.last_redriven_at`: automatic retries of `DEAD` jobs (ADR-005).
 
-Partial index: `(queue, priority, run_at) WHERE state = 'PENDING'`. It keeps
-acquisition cheap no matter how many terminal rows there are.
+Partial indexes:
+- `(queue, priority, run_at) WHERE state = 'PENDING'` keeps acquisition cheap no matter how many
+  terminal rows there are.
+- `(queue, dead_at) WHERE state = 'DEAD'` serves the failed-jobs listing.
+
+Retention: `SUCCEEDED` and `CANCELLED` jobs are archived after a retention window.
+`DEAD` jobs and their attempts are **never archived automatically**. They stay until they are
+replayed or explicitly purged (ADR-004).
 
 ## State machine
 
@@ -95,7 +114,7 @@ stateDiagram-v2
     RUNNING --> DEAD: non-retryable, or attempts >= max_attempts
     PENDING --> CANCELLED: cancel
     RUNNING --> CANCELLED: cancel_requested seen via heartbeat
-    DEAD --> PENDING: operator replay (attempts reset, new token on next acquire)
+    DEAD --> PENDING: redrive job or operator replay (attempts reset, redrive_count+1)
     SUCCEEDED --> [*]
     CANCELLED --> [*]
 ```
@@ -142,7 +161,7 @@ sequenceDiagram
     Note over WA,EXT: Failure: Worker A stalls (GC pause / partition)
     WA-xPG: heartbeats stop
     Note right of WA: Self-fence: no successful renewal within<br/>ttl - margin (local monotonic clock), so abort the handler.
-    RP->>PG: UPDATE jobs SET state=PENDING, run_at=now()+backoff(attempts)<br/>WHERE state=RUNNING AND lease_expires_at<now()<br/>AND attempts<max_attempts (SKIP LOCKED, batched)
+    RP->>PG: UPDATE jobs SET state=PENDING, run_at=now()+backoff(attempts)<br/>WHERE state=RUNNING AND lease_expires_at<now()<br/>AND attempts<max_attempts (SKIP LOCKED, batched),<br/>INSERT job_attempts(outcome=LEASE_EXPIRED, worker=A)  [same tx]
     PG-->>RP: J requeued
     RP--)R: PUBLISH wake:{queue}
 
@@ -161,8 +180,9 @@ sequenceDiagram
     Note over WB,PG: Dead-letter routing (another job K, attempts exhausted)
     WB->>PG: acquire K (token=3, attempts=3 of max 3)
     WB->>WB: handler throws (retryable)
-    WB->>PG: UPDATE jobs SET state=DEAD, last_error=...<br/>WHERE id=K AND lease_token=3,<br/>INSERT job_attempts, INSERT outbox(job.dead_lettered)  [one tx]
-    Note over RP,PG: Same routing if K crash-loops its worker:<br/>the reaper sees attempts>=max_attempts and sets DEAD.
+    WB->>PG: UPDATE jobs SET state=DEAD, dead_reason=MAX_ATTEMPTS, last_error_*=...<br/>WHERE id=K AND lease_token=3,<br/>INSERT job_attempts(outcome=FAILED_RETRYABLE, error_*),<br/>INSERT outbox(job.dead_lettered)  [one tx]
+    Note over RP,PG: Same routing if K crash-loops its worker:<br/>the reaper sees attempts>=max_attempts, sets DEAD<br/>and records a LEASE_EXPIRED attempt.
+    C->>API: GET /jobs/failed?queue=... (reason, attempts, last error)
     C->>API: POST /jobs/K/replay (operator)
     API->>PG: UPDATE jobs SET state=PENDING, attempts=0 WHERE id=K AND state=DEAD
 ```
@@ -184,6 +204,9 @@ sequenceDiagram
 | Clock skew between workers | No effect on correctness | Only the DB clock decides expiry |
 | SIGTERM | Drain, then explicit release | ADR-003 |
 | SIGKILL / OOM | Lease expiry | Reaper |
+| Job fails for good | Kept as `DEAD` with reason and full attempt history | ADR-004 |
+| Schedule fired twice (node died mid-fire) | One job created | Idempotency key `schedule:{name}:{scheduled_time}` (ADR-005) |
+| Scheduler down across fire times | One catch-up run | db-scheduler recurring task (ADR-005) |
 
 ## Test strategy (to be built alongside the code)
 
