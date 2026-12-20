@@ -61,7 +61,10 @@ It is recorded as a log line and a `lease_lost` metric.
 
 - `DEAD_LETTER` jobs, their attempts and their effects are **never archived automatically**. They leave only
   through redrive (ADR-005), manual replay, or an explicit purge.
-- `COMPLETED` / `CANCELLED` jobs are archived after a retention window (default 14 days).
+- `COMPLETED` / `CANCELLED` jobs are deleted after a retention window (default 14 days) by
+  `RetentionService`, in batches using `SKIP LOCKED`; their attempts are deleted with them (FK cascade).
+  The idempotency key is released at the same time. (Implemented in plan 004; deleted, not archived.)
+- Manual replay: `POST /jobs/{id}/replay` (`DEAD_LETTER → PENDING`, attempts reset, latest entry marked `redriven_at`).
 
 ### 5. Read API
 

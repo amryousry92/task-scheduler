@@ -1,6 +1,6 @@
 name: ci
 
-# Every push to a pull request: run unit + integration tests and build the jar.
+# Every push to a pull request: lint, unit + integration tests, package, and build the image.
 on:
   pull_request:
 
@@ -15,7 +15,7 @@ jobs:
   build:
     name: test and package
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
@@ -25,13 +25,32 @@ jobs:
           java-version: '25'
           cache: maven
 
-      # verify = compile, unit tests (Surefire), package, integration tests (Failsafe, Testcontainers
-      # uses the runner's Docker). The jar is built before the integration tests, which start it.
+      # Maven Central rate-limits shared runner IPs (HTTP 429 broke PR #4's run before compiling anything).
+      # Download everything first, retrying with backoff, so verify below mostly works from the local cache.
+      - name: Download dependencies
+        run: |
+          for attempt in 1 2 3 4; do
+            ./mvnw -B -ntp -q dependency:go-offline && exit 0
+            echo "::warning title=maven::dependency download failed (attempt ${attempt}); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+          echo "::error title=maven::dependency download failed after 4 attempts"
+          exit 1
+
+      # verify = Checkstyle (validate), compile, unit tests, package, integration tests (Testcontainers
+      # uses the runner's Docker). Output is kept so failures can be surfaced as annotations below.
       - name: Test and package
-        run: mvn -B -ntp verify
+        run: ./mvnw -B -ntp -e verify 2>&1 | tee maven.log; exit "${PIPESTATUS[0]}"
+
+      # Annotations are readable without logging in (checks API), unlike raw logs.
+      - name: Report Maven errors as annotations
+        if: failure()
+        run: |
+          grep -E '^\[ERROR\]' maven.log | grep -vE '^\[ERROR\] *$|Help 1|re-run Maven|full stack trace|For more information|^\[ERROR\] -> ' \
+            | head -40 | sed -E 's/%/%25/g; s/^\[ERROR\] */::error title=maven::/'
 
       - name: Upload jar
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: task-scheduler-jar
           path: target/task-scheduler-*.jar
@@ -39,9 +58,24 @@ jobs:
 
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: test-reports
           path: |
+            maven.log
             target/surefire-reports/
             target/failsafe-reports/
+          if-no-files-found: ignore
+
+  docker:
+    name: docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # Full multi-stage build (Maven inside Docker), the path `docker compose up --build` uses.
+      - name: Build image
+        run: docker build --target runtime -t task-scheduler:ci . 2>&1 | tee docker.log; exit "${PIPESTATUS[0]}"
+      - name: Report build errors as annotations
+        if: failure()
+        run: grep -E 'ERROR|error:' docker.log | head -30 | sed -E 's/%/%25/g; s/^/::error title=docker::/'

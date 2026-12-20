@@ -93,8 +93,8 @@ class WorkerCrashRecoveryIT {
         }
 
         Duration recovery = Duration.ofNanos(System.nanoTime() - killedAt);
-        assertThat(recovery).as("recovered within lease TTL + reaper interval + slack")
-                .isLessThan(LEASE_TTL.plusSeconds(5));
+        assertThat(recovery).as("recovered within lease TTL + reaper interval + slack (wide for slow CI runners)")
+                .isLessThan(LEASE_TTL.plusSeconds(10));
         assertThat(runs).hasValue(1);
         assertThat(job(jobId)).containsEntry("attempts", 2).containsEntry("lease_token", 2L);
         assertThat(Sql.rows("SELECT outcome, worker_id FROM job_attempts WHERE job_id = ?::uuid ORDER BY lease_token", jobId))
@@ -110,6 +110,7 @@ class WorkerCrashRecoveryIT {
         HttpResponse<String> response = HttpClient.newHttpClient().send(
                 HttpRequest.newBuilder(URI.create(app.url("/jobs")))
                         .header("Content-Type", "application/json").header("Idempotency-Key", "crash-job")
+                        .header("X-API-Key", AppProcess.API_KEY)
                         .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);

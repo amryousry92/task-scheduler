@@ -1,2 +1,5 @@
 *
+!pom.xml
+!checkstyle.xml
+!src/
 !target/task-scheduler-*.jar

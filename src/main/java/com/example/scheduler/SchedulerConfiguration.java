@@ -15,6 +15,9 @@ import com.example.scheduler.observability.QueueDepthSampler;
 import com.example.scheduler.observability.SchedulerMetrics;
 import com.example.scheduler.recovery.LeaseReaper;
 import com.example.scheduler.recovery.ReaperProperties;
+import com.example.scheduler.recovery.RetentionProperties;
+import com.example.scheduler.recovery.RetentionService;
+import com.example.scheduler.job.infrastructure.web.ApiKeyFilter;
 import com.example.scheduler.shared.jdbc.Jdbc;
 import com.example.scheduler.worker.WorkerPool;
 import com.example.scheduler.worker.WorkerProperties;
@@ -31,11 +34,13 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({SchedulerProperties.class, WorkerProperties.class, ReaperProperties.class})
+@EnableConfigurationProperties({SchedulerProperties.class, WorkerProperties.class, ReaperProperties.class,
+        RetentionProperties.class})
 class SchedulerConfiguration {
 
     @Bean
@@ -80,8 +85,23 @@ class SchedulerConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "scheduler.metrics.queue-depth-enabled", havingValue = "true", matchIfMissing = true)
     QueueDepthSampler queueDepthSampler(JobRepository jobRepository, SchedulerMetrics metrics, SchedulerProperties properties) {
         return new QueueDepthSampler(jobRepository, metrics, properties.metrics().queueDepthInterval());
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "scheduler.retention.enabled", havingValue = "true", matchIfMissing = true)
+    RetentionService retentionService(JobRepository jobRepository, RetentionProperties properties, SchedulerMetrics metrics) {
+        return new RetentionService(jobRepository, properties, metrics);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "scheduler.api.auth-enabled", havingValue = "true", matchIfMissing = true)
+    FilterRegistrationBean<ApiKeyFilter> apiKeyFilter(SchedulerProperties properties) {
+        var registration = new FilterRegistrationBean<>(new ApiKeyFilter(properties.api().key()));
+        registration.addUrlPatterns("/jobs", "/jobs/*");
+        return registration;
     }
 
     @Bean

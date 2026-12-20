@@ -51,7 +51,7 @@ flowchart LR
     pool -->|"claim: UPDATE … FOR UPDATE SKIP LOCKED<br/>complete / retry / dead-letter (token-checked)"| pg
     hb -->|"renew all held leases<br/>(one statement)"| pg
     reaper -->|"expired lease → RETRYING / DEAD_LETTER"| pg
-    inst -.->|readiness check| redis
+    inst -.->|"readiness check (opt-in)"| redis
 
     inst -.->|/actuator/prometheus| prom[Prometheus] --> grafana[Grafana]
     inst -.->|OTLP traces| jaeger[Jaeger]
@@ -74,7 +74,13 @@ More detail: [architecture](docs/architecture.md) (data model, sequence diagram,
 
 ## Quickstart
 
-Requires Docker, JDK 25 and Maven (k6 for `make bench`).
+From a clean clone, with only Docker (the image builds the jar with Maven inside Docker):
+
+```bash
+docker compose up --build
+```
+
+Or, with JDK 25 locally (builds the jar on the host, then submits demo jobs; k6 needed for `make bench`):
 
 ```bash
 make demo
@@ -86,24 +92,32 @@ always fails, retries and ends in dead letter.
 
 | | |
 |---|---|
-| Submit | `curl -X POST localhost:8080/jobs -H 'Idempotency-Key: k1' -H 'Content-Type: application/json' -d '{"queue":"default","type":"demo.sleep","payload":{"ms":200}}'` |
-| Status | `curl localhost:8080/jobs/<id>` |
-| Grafana | http://localhost:3000, dashboard "Task scheduler" |
+| Submit | `curl -X POST localhost:8080/jobs -H 'X-API-Key: local-dev-key' -H 'Idempotency-Key: k1' -H 'Content-Type: application/json' -d '{"queue":"default","type":"demo.sleep","payload":{"ms":200}}'` |
+| Status | `GET /jobs/{id}` |
+| Cancel | `POST /jobs/{id}/cancel`: queued → `CANCELLED` (200); running → flagged and stopped at the next heartbeat (202) |
+| Replay | `POST /jobs/{id}/replay`: `DEAD_LETTER` → `PENDING`, attempts reset |
+| Grafana | http://localhost:3000, dashboard "Task scheduler" (view anonymously; admin / `GRAFANA_ADMIN_PASSWORD`) |
 | Jaeger | http://localhost:16686, service `task-scheduler` |
-| Health | `/healthz` (liveness), `/readyz` (Postgres + Redis) |
+| Health | `/healthz` (liveness), `/readyz` (Postgres; add Redis with `READINESS_CHECKS=readinessState,db,redis`) |
+| Metrics | `:8081/actuator/prometheus` (management port, not the public one) |
 
-`make down` stops everything and deletes the data. To use compose directly, build the jar first:
-`mvn -DskipTests package && docker compose up --build`.
+All `/jobs` calls need `X-API-Key` (`API_KEY`; compose uses `local-dev-key`). The app refuses to start
+without a key unless `scheduler.api.auth-enabled=false`, and without `DB_URL`, `DB_USER`, `DB_PASSWORD`.
+`make down` stops everything and deletes the data.
 
 | Target | |
 |---|---|
-| `make test` | Checkstyle, unit and integration tests (Testcontainers) |
+| `make test` | Checkstyle, unit and integration tests (Testcontainers). CI runs the same through `./mvnw` |
 | `make lint` | Checkstyle, compose validation, shellcheck if installed |
 | `make bench` | k6 load at `RATE`/s for `DURATION` (with `JOB_MS` per job); prints the numbers for the table below |
 | `make chaos` | Load while SIGKILLing workers; passes only if every job completed exactly once |
 
 Job code implements `com.example.scheduler.handler.JobHandler` as a Spring bean. Queues, slot limits and
-timeouts live under `scheduler.worker` in `application.yml`.
+timeouts live under `scheduler.worker` in `application.yml`. Finished jobs are deleted after
+`scheduler.retention.finished-after` (14 days), which is also how long an idempotency key blocks a duplicate.
+
+The Maven wrapper (`./mvnw`) and CI resolve dependencies from Maven Central. If your machine uses a
+company Maven mirror in `~/.m2/settings.xml`, plain `mvn` builds go through it.
 
 ## Benchmarks
 
@@ -120,6 +134,12 @@ recovered, `<rerun>` jobs re-run, **0 duplicate completions**.
   ceiling, raise `RATE` until throughput falls behind.
 - CPU is a percentage of one core, from `docker stats` sampled every 2 s.
 
+## Merge rule (repo admin, one time)
+
+GitHub → Settings → Rules → Rulesets → New branch ruleset: target `main`, enable "Require a pull request
+before merging" and "Require status checks to pass", and add the checks **test and package** and
+**docker image**. Without it, a red pull request can still be merged.
+
 ## Observability
 
 - **Traces:** Spring Boot's OpenTelemetry starter. Spans are exported over OTLP only when
@@ -132,24 +152,23 @@ recovered, `<rerun>` jobs re-run, **0 duplicate completions**.
   - `scheduler_lease_expirations_total{outcome}`, `scheduler_lease_lost_total{reason}`
   - `scheduler_jobs_claimed_total`, `scheduler_worker_active_jobs`
 
-  Every instance reports the same queue depth, so aggregate it with `max`.
+  Queue depth is sampled by one instance (`scheduler.metrics.queue-depth-enabled`; compose enables it on `app`).
 
 ## Known limitations
 
-- **Redis is barely used yet.** It only backs the readiness check. Workers find new jobs by polling: they poll again
+- **Redis is not used yet** (readiness can opt in). Workers find new jobs by polling: they poll again
   at once while there is work, and after an empty poll wait 100 ms, doubling up to 5 s. Pickup latency
   after an idle period can therefore reach that backoff.
 - **Designed but not built:**
   - the transactional outbox and `job_effects` ledger (ADR-002)
-  - the cron redrive job (ADR-005)
-  - the job cancel API (`cancel_requested` is stored but not acted on)
+  - the automatic cron redrive job (ADR-005; manual replay exists)
   - Redis wake-up hints and downstream rate limits (ADR-003)
 - **Exactly-once side effects are the handler's job.** The engine provides `effectKey`, and the target
   system must honour it.
-- **One Postgres primary.** Every claim, heartbeat and outcome is a write on one row. Finished jobs are
-  never archived, so `jobs` and `job_attempts` grow without bound.
-- **Queue depth** is a `GROUP BY` over unfinished jobs, run every 15 s by every instance.
-- **No authentication, quotas or per-tenant fairness** on the API. No strict ordering.
+- **One Postgres primary.** Every claim, heartbeat and outcome is a write on one row. Retention deletes
+  finished jobs, but dead-lettered jobs stay until someone replays them.
+- **Queue depth** is a `GROUP BY` over unfinished jobs, every 15 s, on the one instance that samples it.
+- **A single shared API key**, no per-client identity, quotas or per-tenant fairness. No strict ordering.
 - **Lease expirations aren't tagged by queue** in metrics (the reaper works in batches across queues).
 - **Benchmark numbers come from a single machine** running all containers. They show behaviour, not
   capacity.
@@ -171,7 +190,7 @@ recovered, `<rerun>` jobs re-run, **0 duplicate completions**.
 5. **Fairness and backpressure per tenant.** Add per-tenant slots and token buckets, admission
    control at submit, and worker autoscaling driven by `scheduler_queue_depth_jobs`.
 6. **Cheaper observability.**
-   - Keep counters for queue depth instead of `GROUP BY` scans, sampled by one leader instead of every instance.
+   - Keep counters for queue depth instead of `GROUP BY` scans, with leader election instead of a config flag.
    - Use tail-based trace sampling instead of 100 %.
    - Tag expirations with their queue.
-7. **Operational surface.** Add auth on the API, a cancel endpoint, and the redrive job with its guardrails (ADR-005).
+7. **Operational surface.** Replace the shared key with per-client identity (OAuth2/mTLS), and add the redrive job with its guardrails (ADR-005).

@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class RunningJob {
 
-    enum State { TIMEOUT, LEASE_LOST, SHUTDOWN, FINISHING }
+    enum State { TIMEOUT, LEASE_LOST, SHUTDOWN, CANCELLED, FINISHING }
 
     private final LeasedJob job;
     private final OpContext context;

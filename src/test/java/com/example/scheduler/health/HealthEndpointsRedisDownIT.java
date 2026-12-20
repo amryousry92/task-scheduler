@@ -11,8 +11,9 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-/** Redis unreachable: stop routing traffic, but don't restart the process. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+/** Redis unreachable while Redis is opted into readiness: stop routing traffic, don't restart the process. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "management.endpoint.health.group.readiness.include=readinessState,db,redis")
 // Closed after the class so its worker pool and reaper don't touch other test classes' rows.
 @DirtiesContext
 class HealthEndpointsRedisDownIT {

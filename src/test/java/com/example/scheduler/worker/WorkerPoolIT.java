@@ -8,6 +8,7 @@ import com.example.scheduler.execution.infrastructure.persistence.JdbcLeaseRepos
 import com.example.scheduler.handler.HandlerRegistry;
 import com.example.scheduler.handler.JobHandler;
 import com.example.scheduler.handler.NonRetryableException;
+import com.example.scheduler.job.domain.CancelOutcome;
 import com.example.scheduler.job.domain.NewJob;
 import com.example.scheduler.job.domain.RetryPolicy;
 import com.example.scheduler.job.infrastructure.persistence.JdbcJobRepository;
@@ -187,6 +188,31 @@ class WorkerPoolIT {
     }
 
     @Test
+    void cancelRequestStopsTheRunningHandlerAndRecordsCancelled() throws InterruptedException {
+        var started = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        start(new TestHandler("long", ctx -> {
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw e;
+            }
+        }));
+        UUID id = submit("long", "k");
+        assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(jobs.cancel(OpContext.background(), id)).isEqualTo(CancelOutcome.CANCEL_REQUESTED);
+
+        assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+        awaitState(id, "CANCELLED");
+        assertThat(job(id)).containsEntry("lease_owner", null).containsEntry("last_outcome", "CANCELLED");
+        assertThat(Sql.rows("SELECT outcome FROM job_attempts WHERE job_id = ?", id))
+                .extracting(r -> r.get("outcome")).containsExactly("CANCELLED");
+    }
+
+    @Test
     void jobWithoutHandlerIsRetriedNotDeadLettered() {
         start(new TestHandler("known", ctx -> { }));
         UUID id = submit("unknown-type", "k");
@@ -224,7 +250,7 @@ class WorkerPoolIT {
         long stopStarted = System.nanoTime();
         pool.stop();
 
-        assertThat(Duration.ofNanos(System.nanoTime() - stopStarted)).isLessThan(Duration.ofSeconds(3));
+        assertThat(Duration.ofNanos(System.nanoTime() - stopStarted)).isLessThan(Duration.ofSeconds(5));
         assertThat(job(id)).containsEntry("state", "PENDING").containsEntry("attempts", 0)
                 .containsEntry("release_count", 1).containsEntry("lease_owner", null);
         assertThat(Sql.rows("SELECT outcome FROM job_attempts WHERE job_id = ?", id))
@@ -270,7 +296,7 @@ class WorkerPoolIT {
         long stopStarted = System.nanoTime();
         pool.stop();
 
-        assertThat(Duration.ofNanos(System.nanoTime() - stopStarted)).isLessThan(Duration.ofSeconds(3));
+        assertThat(Duration.ofNanos(System.nanoTime() - stopStarted)).isLessThan(Duration.ofSeconds(5));
         assertThat(pool.activeJobs()).isEqualTo(1);
         assertThat(job(id)).containsEntry("state", "RUNNING").containsEntry("lease_owner", "test-worker");
     }

@@ -89,7 +89,9 @@ public final class JdbcLeaseRepository implements LeaseRepository {
                               ?::text AS error_detail),
             upd AS (
                 UPDATE jobs j
-                   SET state = 'RETRYING', run_at = now() + p.delay_ms * interval '1 millisecond',
+                   -- A cancel requested while it ran wins over the retry.
+                   SET state = CASE WHEN j.cancel_requested THEN 'CANCELLED' ELSE 'RETRYING' END,
+                       run_at = now() + p.delay_ms * interval '1 millisecond',
                        lease_owner = NULL, lease_expires_at = NULL, last_outcome = p.outcome,
                        last_error_type = p.error_type, last_error_message = p.error_message,
                        updated_at = now()
@@ -136,7 +138,8 @@ public final class JdbcLeaseRepository implements LeaseRepository {
             WITH p AS (SELECT ?::uuid AS job_id, ?::bigint AS token, ?::text AS worker),
             upd AS (
                 UPDATE jobs j
-                   SET state = 'PENDING', run_at = now(), attempts = j.attempts - 1,
+                   SET state = CASE WHEN j.cancel_requested THEN 'CANCELLED' ELSE 'PENDING' END,
+                       run_at = now(), attempts = j.attempts - 1,
                        release_count = j.release_count + 1, lease_owner = NULL, lease_expires_at = NULL,
                        last_outcome = 'RELEASED', updated_at = now()
                   FROM p
@@ -153,6 +156,21 @@ public final class JdbcLeaseRepository implements LeaseRepository {
               FROM jobs
              WHERE id = ? AND lease_token = ? AND state = 'RUNNING'
                FOR UPDATE
+            """;
+
+    private static final String CANCEL_RUNNING = """
+            WITH p AS (SELECT ?::uuid AS job_id, ?::bigint AS token, ?::text AS worker),
+            upd AS (
+                UPDATE jobs j
+                   SET state = 'CANCELLED', lease_owner = NULL, lease_expires_at = NULL,
+                       last_outcome = 'CANCELLED', updated_at = now()
+                  FROM p
+                 WHERE j.id = p.job_id AND j.lease_token = p.token AND j.state = 'RUNNING'
+                RETURNING j.id, j.attempts, j.lease_token, j.lease_acquired_at, p.worker
+            )
+            INSERT INTO job_attempts (job_id, attempt_no, lease_token, worker_id, started_at, outcome)
+            SELECT id, attempts, lease_token, worker, lease_acquired_at, 'CANCELLED' FROM upd
+            RETURNING job_id
             """;
 
     // Locks the expired rows for the rest of the reaper transaction. A late heartbeat waits on the
@@ -244,6 +262,15 @@ public final class JdbcLeaseRepository implements LeaseRepository {
     @Override
     public boolean deadLetter(OpContext ctx, Lease lease, DeadReason reason, AttemptOutcome outcome, ErrorInfo error) {
         return jdbc.withConnection(ctx, c -> deadLetter(ctx, c, lease, reason, outcome, error));
+    }
+
+    @Override
+    public boolean cancel(OpContext ctx, Lease lease) {
+        return jdbc.withConnection(ctx, c -> jdbc.query(ctx, c, CANCEL_RUNNING, ps -> {
+            ps.setObject(1, lease.jobId());
+            ps.setLong(2, lease.token());
+            ps.setString(3, lease.owner());
+        }, rs -> rs.getObject(1)).size() == 1);
     }
 
     @Override

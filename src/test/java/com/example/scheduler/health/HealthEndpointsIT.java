@@ -39,10 +39,22 @@ class HealthEndpointsIT {
     }
 
     @Test
-    void readinessChecksDatabaseAndRedis() {
+    void readinessChecksDatabaseButNotRedisByDefault() {
         var response = Http.get("http://localhost:" + port + "/readyz");
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).contains("\"status\":\"UP\"").contains("\"db\"").contains("\"redis\"")
-                .contains("\"readinessState\"");
+        assertThat(response.body()).contains("\"status\":\"UP\"").contains("\"db\"").contains("\"readinessState\"")
+                .doesNotContain("\"redis\"");
+    }
+
+    @Test
+    void healthProbesNeedNoApiKey() {
+        assertThat(Http.get("http://localhost:" + port + "/jobs/00000000-0000-0000-0000-000000000000").statusCode())
+                .isEqualTo(401);
+        assertThat(Http.get("http://localhost:" + port + "/healthz").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void actuatorIsNotOnThePublicPort() {
+        assertThat(Http.get("http://localhost:" + port + "/actuator/prometheus").statusCode()).isIn(401, 404);
     }
 }

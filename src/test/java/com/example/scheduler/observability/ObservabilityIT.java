@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.annotation.DirtiesContext;
@@ -75,6 +76,9 @@ class ObservabilityIT {
 
     @LocalServerPort
     int port;
+
+    @LocalManagementPort
+    int managementPort;
 
     @Autowired
     AttemptService attempts;
@@ -143,7 +147,7 @@ class ObservabilityIT {
         attempts.claim(OpContext.background(), "orphans", "crashed-worker", 1, Duration.ofMillis(100));
 
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
-            String metrics = Http.get("http://localhost:" + port + "/actuator/prometheus").body();
+            String metrics = Http.get("http://localhost:" + managementPort + "/actuator/prometheus").body();
             assertThat(metrics)
                     .containsPattern("scheduler_job_duration_seconds_bucket\\{[^}]*outcome=\"completed\"[^}]*queue=\"obs\"")
                     .containsPattern("scheduler_job_duration_seconds_count\\{[^}]*outcome=\"dead_lettered\"")
@@ -159,7 +163,7 @@ class ObservabilityIT {
 
     private String submit(String key, String body, String traceparent) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/jobs"))
-                .header("Content-Type", "application/json").header("Idempotency-Key", key)
+                .header("Content-Type", "application/json").header("Idempotency-Key", key).header("X-API-Key", "test-api-key")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (traceparent != null) {
             request.header("traceparent", traceparent);

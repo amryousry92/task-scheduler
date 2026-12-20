@@ -51,6 +51,11 @@ public final class AttemptService {
         return leases.complete(ctx, lease);
     }
 
+    /** @return false when the lease was lost */
+    public boolean cancel(OpContext ctx, Lease lease) {
+        return leases.cancel(ctx, lease);
+    }
+
     public FailureResult fail(OpContext ctx, LeasedJob job, Throwable error) {
         boolean retryable = !isNonRetryable(error);
         FailureDecision decision = FailureDecision.decide(job.attempts(), job.maxAttempts(), retryable, retryPolicy, random);

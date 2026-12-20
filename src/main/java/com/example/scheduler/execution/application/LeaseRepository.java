@@ -29,6 +29,9 @@ public interface LeaseRepository {
 
     boolean complete(OpContext ctx, Lease lease);
 
+    /** RUNNING → CANCELLED after a cancel request, with a CANCELLED attempt row. */
+    boolean cancel(OpContext ctx, Lease lease);
+
     boolean retry(OpContext ctx, Lease lease, Duration delay, AttemptOutcome outcome, ErrorInfo error);
 
     boolean deadLetter(OpContext ctx, Lease lease, DeadReason reason, AttemptOutcome outcome, ErrorInfo error);

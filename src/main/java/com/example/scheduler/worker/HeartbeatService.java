@@ -55,6 +55,9 @@ final class HeartbeatService {
                 UUID id = running.job().lease().jobId();
                 if (result.renewed().contains(id)) {
                     running.renewedAt(sentAt);
+                    if (result.cancelRequested().contains(id) && running.stop(RunningJob.State.CANCELLED)) {
+                        log.info("Cancel requested for job {}; stopping the handler", id);
+                    }
                 } else if (result.lost().contains(id) && running.stop(RunningJob.State.LEASE_LOST)) {
                     metrics.leaseLost(running.job().queue(), "renew_rejected");
                     log.warn("Lease for job {} was lost (reaped or re-claimed); cancelling the handler", id);

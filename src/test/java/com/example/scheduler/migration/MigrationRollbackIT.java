@@ -38,12 +38,16 @@ class MigrationRollbackIT {
                 "index:dead_letter_entries_queue_time_idx");
 
         assertThat(columns("jobs")).contains("trace_context");
+        assertThat(before).contains("index:jobs_finished_idx");
+
+        runScript("db/rollback/U3__finished_jobs_index.sql");
+        assertThat(schemaObjects()).doesNotContain("index:jobs_finished_idx");
 
         runScript("db/rollback/U2__job_trace_context.sql");
         assertThat(columns("jobs")).doesNotContain("trace_context");
         runScript("db/rollback/U1__core_schema.sql");
         assertThat(schemaObjects()).isEmpty();
-        assertThat(query("SELECT count(*) FROM flyway_schema_history WHERE version IN ('1', '2')")).containsExactly("0");
+        assertThat(query("SELECT count(*) FROM flyway_schema_history WHERE version IN ('1', '2', '3')")).containsExactly("0");
 
         PostgresTestSupport.migrate();
         assertThat(schemaObjects()).isEqualTo(before);

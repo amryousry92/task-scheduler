@@ -26,6 +26,7 @@ import java.util.function.Supplier;
  *   <li>{@code scheduler_lease_expirations_total{outcome}}: expired leases handled by the reaper</li>
  *   <li>{@code scheduler_lease_lost_total{queue,reason}}: leases a worker lost while running the job</li>
  *   <li>{@code scheduler_jobs_claimed_total{queue}}, {@code scheduler_worker_active_jobs}</li>
+ *   <li>{@code scheduler_retention_deleted_total}: finished jobs deleted by retention</li>
  * </ul>
  * Tags are bounded: queues come from config, job types from registered handlers.
  */
@@ -87,6 +88,10 @@ public final class SchedulerMetrics {
             counter("scheduler.lease.expirations", "Expired leases handled by the reaper", "outcome", "dead_lettered")
                     .increment(deadLettered);
         }
+    }
+
+    public void retentionDeleted(int count) {
+        counter("scheduler.retention.deleted", "Finished jobs deleted by retention").increment(count);
     }
 
     public void activeJobsGauge(Supplier<Number> activeJobs) {

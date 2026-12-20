@@ -20,8 +20,8 @@ lint: ## Checkstyle, docker-compose validation, shellcheck if installed
 package: ## Build the jar (tests skipped; run make test for those)
 	$(MVN) -q -DskipTests package
 
-up: package ## Build the image and start the stack; waits until healthy
-	$(COMPOSE) up -d --build --wait
+up: package ## Build the image from the host jar and start the stack; waits until healthy
+	DOCKER_TARGET=prebuilt $(COMPOSE) up -d --build --wait
 	@echo "API http://localhost:8080  Grafana http://localhost:3000  Prometheus http://localhost:9090  Jaeger http://localhost:16686"
 
 down: ## Stop the stack and delete its data

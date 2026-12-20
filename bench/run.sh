@@ -10,6 +10,7 @@ RATE=${RATE:-200}
 DURATION=${DURATION:-30s}
 JOB_MS=${JOB_MS:-20}
 BASE_URL=${BASE_URL:-http://localhost:8080}
+API_KEY=${API_KEY:-local-dev-key}
 DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-180}
 RUN_ID="bench-$(date +%s)"
 
@@ -24,7 +25,7 @@ sampler_pid=$!
 trap 'kill "$sampler_pid" 2>/dev/null || true; rm -f "$stats_file"' EXIT
 
 k6_status=0
-k6 run --quiet -e BASE_URL="$BASE_URL" -e RATE="$RATE" -e DURATION="$DURATION" -e JOB_MS="$JOB_MS" \
+k6 run --quiet -e BASE_URL="$BASE_URL" -e API_KEY="$API_KEY" -e RATE="$RATE" -e DURATION="$DURATION" -e JOB_MS="$JOB_MS" \
   -e RUN_ID="$RUN_ID" bench/submit.js || k6_status=$?
 kill "$sampler_pid" 2>/dev/null || true
 

@@ -62,7 +62,9 @@ The worker pool refuses to start when `drain-timeout + cancel-grace + call-timeo
   `ShutdownSignalIT` sends both signals to the packaged jar.
 - A job claimed just before shutdown may not be registered yet when the drain ends; it checks a
   cancel-all flag right after registering and stops itself.
-- Readiness (`/readyz`) = `readinessState`, `db`, `redis`; liveness (`/healthz`) = `livenessState` only.
+- Readiness (`/readyz`) = `readinessState`, `db`; liveness (`/healthz`) = `livenessState` only.
+  Redis was in readiness until plan 004 removed it: nothing uses Redis yet, so an outage would have taken
+  every instance out of service for nothing. `READINESS_CHECKS` adds it back once wake-up hints exist.
 
 If the process is SIGKILLed or OOM-killed, nothing is released, and the job is recovered
 through lease expiry (ADR-001) after at most `ttl`, with its attempt counted.

@@ -9,9 +9,10 @@ spring:
     # The worker pool refuses to start if drain-timeout + cancel-grace + call-timeout don't fit (ADR-003).
     timeout-per-shutdown-phase: 45s
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/scheduler}
-    username: ${DB_USER:scheduler}
-    password: ${DB_PASSWORD:scheduler}
+    # No defaults on purpose: a missing setting fails startup instead of connecting with guessed credentials.
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
     hikari:
       # Fixed-size pool: no ramp-up surprises under load. Size = pollers + heartbeat + reaper + headroom
       # (ADR-003); job execution never holds a connection.
@@ -36,6 +37,10 @@ server:
   shutdown: graceful
 
 management:
+  server:
+    # Actuator (including /actuator/prometheus) is off the public port. /healthz and /readyz stay on
+    # the main port through additional-path below, so platform probes don't need a second port.
+    port: ${MANAGEMENT_PORT:8081}
   endpoints:
     web:
       exposure:
@@ -68,7 +73,9 @@ management:
           include: livenessState
           additional-path: "server:/healthz"
         readiness:
-          include: readinessState, db, redis
+          # Redis is left out until the scheduler actually uses it; otherwise a Redis outage would take
+          # every instance out of service for nothing. Set READINESS_CHECKS=readinessState,db,redis to add it.
+          include: ${READINESS_CHECKS:readinessState,db}
           show-components: always
           additional-path: "server:/readyz"
 
@@ -80,7 +87,18 @@ scheduler:
   storage:
     default-query-timeout: 5s
   metrics:
+    queue-depth-enabled: true       # run on one instance only (compose enables it on app, not workers)
     queue-depth-interval: 15s
+  api:
+    auth-enabled: true
+    key: ${API_KEY:}                # required while auth-enabled; sent as X-API-Key
+    max-payload-bytes: 65536
+  retention:
+    enabled: true
+    finished-after: 14d             # COMPLETED/CANCELLED jobs (and their attempts) are deleted after this
+    interval: 1h
+    batch-size: 1000
+    max-batches: 20
   demo-handlers:
     enabled: ${DEMO_HANDLERS:false}   # registers demo.sleep, for docker-compose and load tests
   worker:
