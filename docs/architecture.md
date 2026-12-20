@@ -83,6 +83,7 @@ Dependency rule: `domain` ← `application` ← `infrastructure`, `worker` and `
 | `last_outcome`, `last_error_type`, `last_error_message` | copy of the latest failed attempt, for listing without joins (ADR-004) |
 | `dead_reason`, `dead_at` | set when `state = DEAD_LETTER`: `MAX_ATTEMPTS`, `NON_RETRYABLE`, `RELEASE_CAP` (ADR-004) |
 | `schedule_name`, `scheduled_for` | set for jobs fired by a schedule (ADR-005) |
+| `trace_context` | `jsonb` propagation headers (W3C `traceparent`/`tracestate`) captured at submit; every attempt's span continues this trace. Kept out of `payload` so idempotent resubmits are unaffected (plan 003). |
 | `completed_at`, `created_at`, `updated_at` | |
 
 Supporting tables:

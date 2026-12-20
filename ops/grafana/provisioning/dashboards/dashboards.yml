@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: task-scheduler
+    folder: Task scheduler
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

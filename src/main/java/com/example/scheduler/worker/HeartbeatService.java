@@ -3,6 +3,7 @@ package com.example.scheduler.worker;
 import com.example.scheduler.execution.application.AttemptService;
 import com.example.scheduler.execution.domain.Lease;
 import com.example.scheduler.execution.domain.RenewResult;
+import com.example.scheduler.observability.SchedulerMetrics;
 import com.example.scheduler.shared.OpContext;
 import java.time.Duration;
 import java.util.List;
@@ -24,14 +25,16 @@ final class HeartbeatService {
     private final Duration leaseTtl;
     private final Duration callTimeout;
     private final long selfFenceAfterNanos;
+    private final SchedulerMetrics metrics;
 
     HeartbeatService(AttemptService attempts, Map<UUID, RunningJob> inFlight, Duration leaseTtl,
-                     Duration callTimeout, Duration selfFenceAfter) {
+                     Duration callTimeout, Duration selfFenceAfter, SchedulerMetrics metrics) {
         this.attempts = attempts;
         this.inFlight = inFlight;
         this.leaseTtl = leaseTtl;
         this.callTimeout = callTimeout;
         this.selfFenceAfterNanos = selfFenceAfter.toNanos();
+        this.metrics = metrics;
     }
 
     void tick() {
@@ -53,6 +56,7 @@ final class HeartbeatService {
                 if (result.renewed().contains(id)) {
                     running.renewedAt(sentAt);
                 } else if (result.lost().contains(id) && running.stop(RunningJob.State.LEASE_LOST)) {
+                    metrics.leaseLost(running.job().queue(), "renew_rejected");
                     log.warn("Lease for job {} was lost (reaped or re-claimed); cancelling the handler", id);
                 }
             }
@@ -65,6 +69,7 @@ final class HeartbeatService {
         long now = System.nanoTime();
         for (RunningJob running : held) {
             if (now - running.lastRenewedNanos() > selfFenceAfterNanos && running.stop(RunningJob.State.LEASE_LOST)) {
+                metrics.leaseLost(running.job().queue(), "self_fenced");
                 log.warn("Job {} self-fenced: lease not renewed for over {} ms",
                         running.job().lease().jobId(), Duration.ofNanos(selfFenceAfterNanos).toMillis());
             }

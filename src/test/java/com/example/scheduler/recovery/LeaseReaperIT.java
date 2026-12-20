@@ -59,7 +59,8 @@ class LeaseReaperIT {
         pool.start();
         reaper.start();
 
-        await().atMost(Duration.ofSeconds(10)).until(() -> "COMPLETED".equals(Sql.one("SELECT state FROM jobs WHERE id = ?", id).get("state")));
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> "COMPLETED".equals(Sql.one("SELECT state FROM jobs WHERE id = ?", id).get("state")));
 
         assertThat(runs).hasValue(1);
         assertThat(Sql.rows("SELECT outcome, worker_id FROM job_attempts WHERE job_id = ? ORDER BY lease_token", id))
