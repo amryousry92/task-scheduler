@@ -50,7 +50,7 @@ jobs:
             | head -40 | sed -E 's/%/%25/g; s/^\[ERROR\] */::error title=maven::/'
 
       - name: Upload jar
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: task-scheduler-jar
           path: target/task-scheduler-*.jar
@@ -58,7 +58,7 @@ jobs:
 
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports
           path: |
